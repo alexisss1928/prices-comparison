@@ -10,7 +10,31 @@ const TABS = [
   ['backup', '💾 Respaldo'],
 ];
 
+const RATE_KEY = 'rateInfo';
+const RATE_URL = 'https://ve.dolarapi.com/v1/dolares/oficial';
+
+// Tasa Bs/$: consulta la API al cargar; si falla usa la última tasa guardada
+function useRate() {
+  const [rate, setRate] = useState(() => {
+    try { return { ...JSON.parse(localStorage.getItem(RATE_KEY)), live: false, loading: true }; } catch { return { loading: true }; }
+  });
+  useEffect(() => {
+    fetch(RATE_URL)
+      .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
+      .then((d) => {
+        const value = Number(d.promedio ?? d.venta ?? d.compra);
+        if (!(value > 0)) throw new Error();
+        const info = { value, date: d.fechaActualizacion || new Date().toISOString() };
+        localStorage.setItem(RATE_KEY, JSON.stringify(info));
+        setRate({ ...info, live: true, loading: false });
+      })
+      .catch(() => setRate((r) => ({ ...r, live: false, loading: false })));
+  }, []);
+  return rate;
+}
+
 export default function App() {
+  const rate = useRate();
   const [tab, setTab] = useState('home');
   const [sites, setSites] = useState([]);
   const [products, setProducts] = useState([]);
@@ -40,7 +64,7 @@ export default function App() {
 
   const notify = (m) => { setToast(m); setTimeout(() => setToast(''), 2500); };
   const current = useMemo(() => currentPrices(prices), [prices]);
-  const ctx = { openSiteModal: () => setSiteModal(true), sites, products, prices, current, reload, notify, currentSiteId, setCurrentSiteId };
+  const ctx = { rate, openSiteModal: () => setSiteModal(true), sites, products, prices, current, reload, notify, currentSiteId, setCurrentSiteId };
 
   if (!ready) return <div className="loading">Cargando…</div>;
   return (
@@ -51,7 +75,7 @@ export default function App() {
         </button>
         <h1>{TABS.find(([k]) => k === tab)[1]}</h1>
         <button className="site-chip" onClick={() => setSiteModal(true)} title="Cambiar sitio de compra">
-          📍 <span>{sites.find((s) => s.id === currentSiteId)?.name || 'Elegir sitio'}</span>
+          <small>📍 Establecimiento seleccionado</small><span>{sites.find((s) => s.id === currentSiteId)?.name || 'Elegir sitio'}</span>
         </button>
       </header>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
@@ -114,7 +138,8 @@ function SiteModal({ sites, reload, currentSiteId, setCurrentSiteId, onClose }) 
   );
 }
 
-function Home({ sites, products, current, reload, notify, currentSiteId, openSiteModal }) {
+function Home({ sites, products, current, reload, notify, currentSiteId, rate }) {
+  const [currency, setCurrency] = useState('USD');
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [unit, setUnit] = useState('');
@@ -130,6 +155,8 @@ function Home({ sites, products, current, reload, notify, currentSiteId, openSit
     const value = parseFloat(price.replace(',', '.'));
     if (!site) return notify('Selecciona primero el sitio donde estás');
     if (!name.trim() || !(value >= 0)) return notify('Escribe el producto y un precio válido');
+    if (currency === 'VES' && !(rate.value > 0)) return notify('No hay tasa disponible para convertir Bs');
+    const usd = currency === 'VES' ? Math.round((value / rate.value) * 10000) / 10000 : value;
     let prod = match;
     if (!prod) {
       prod = { id: uid(), name: name.trim(), unit: unit.trim() };
@@ -138,8 +165,8 @@ function Home({ sites, products, current, reload, notify, currentSiteId, openSit
       prod = { ...prod, unit: unit.trim() };
       await put('products', prod);
     }
-    await put('prices', { id: uid(), productId: prod.id, siteId: site.id, price: value, date: new Date().toISOString() });
-    setRecent([{ name: prod.name, price: value, site: site.name, isNew: !match }, ...recent].slice(0, 8));
+    await put('prices', { id: uid(), productId: prod.id, siteId: site.id, price: usd, date: new Date().toISOString() });
+    setRecent([{ name: prod.name, price: usd, site: site.name, isNew: !match }, ...recent].slice(0, 8));
     setName(''); setPrice(''); setUnit('');
     await reload();
     notify(match ? 'Precio actualizado' : 'Producto agregado');
@@ -148,11 +175,6 @@ function Home({ sites, products, current, reload, notify, currentSiteId, openSit
 
   return (
     <>
-      <section className="card site-card">
-        {site ? <p>📍 Registrando precios en <strong>{site.name}</strong>. <button className="link" onClick={openSiteModal}>Cambiar</button></p>
-          : <p>📍 Elige dónde estás comprando para registrar precios. <button className="link" onClick={openSiteModal}>Elegir sitio</button></p>}
-      </section>
-
       <section className="card">
         <h2>➕ Agregar o actualizar producto</h2>
         <form onSubmit={save} className="row wrap">
@@ -167,10 +189,23 @@ function Home({ sites, products, current, reload, notify, currentSiteId, openSit
           </div>
           <div className="field">
             <label>Precio</label>
-            <input type="number" step="0.01" min="0" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0.00" />
+            <div className="price-line">
+            <div className="toggle" role="group" aria-label="Moneda">
+              <button type="button" className={currency === 'USD' ? 'on' : ''} onClick={() => setCurrency('USD')}>$</button>
+              <button type="button" className={currency === 'VES' ? 'on' : ''} onClick={() => setCurrency('VES')}>Bs</button>
+            </div>
+            <input type="number" step="0.01" min="0" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder={currency === 'VES' ? '0.00 Bs' : '0.00 $'} />
+            </div>
           </div>
           <button type="submit" className="primary">{match ? 'Actualizar precio' : 'Agregar producto'}</button>
         </form>
+        {currency === 'VES' && (
+          <p className="hint">
+            {rate.value > 0
+              ? <>Tasa: <strong>{rate.value.toFixed(2)} Bs/$</strong> · {rate.live ? 'actualizada hoy' : `última registrada (${fmtDate(rate.date)})`}{price && parseFloat(price) >= 0 ? <> · se guardará como <strong>{money(parseFloat(price.replace(',', '.')) / rate.value)}</strong></> : null}</>
+              : rate.loading ? 'Consultando tasa…' : 'No se pudo obtener la tasa y no hay una guardada. Usa $.'}
+          </p>
+        )}
         {name.trim() && (
           <p className="hint">
             {match ? `Producto existente.${prev ? ` Último precio en ${site.name}: ${money(prev.price)} (${fmtDate(prev.date)})` : ''}` : 'Producto nuevo: se creará al guardar.'}
