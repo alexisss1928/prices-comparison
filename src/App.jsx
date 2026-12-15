@@ -18,6 +18,8 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [currentSiteId, setCurrentSiteId] = useState(localStorage.getItem('currentSiteId') || '');
   const [toast, setToast] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [siteModal, setSiteModal] = useState(false);
 
   const reload = useCallback(async () => {
     const [s, p, pr] = await Promise.all([getAll('sites'), getAll('products'), getAll('prices')]);
@@ -38,19 +40,28 @@ export default function App() {
 
   const notify = (m) => { setToast(m); setTimeout(() => setToast(''), 2500); };
   const current = useMemo(() => currentPrices(prices), [prices]);
-  const ctx = { sites, products, prices, current, reload, notify, currentSiteId, setCurrentSiteId };
+  const ctx = { openSiteModal: () => setSiteModal(true), sites, products, prices, current, reload, notify, currentSiteId, setCurrentSiteId };
 
   if (!ready) return <div className="loading">Cargando…</div>;
   return (
     <div className="app">
-      <header>
-        <h1>💰 Comparador de Precios</h1>
-        <nav>
-          {TABS.map(([k, label]) => (
-            <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{label}</button>
-          ))}
-        </nav>
+      <header className="topbar">
+        <button className={'burger' + (menuOpen ? ' open' : '')} aria-label="Menú" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+          <span /><span /><span />
+        </button>
+        <h1>{TABS.find(([k]) => k === tab)[1]}</h1>
+        <button className="site-chip" onClick={() => setSiteModal(true)} title="Cambiar sitio de compra">
+          📍 <span>{sites.find((s) => s.id === currentSiteId)?.name || 'Elegir sitio'}</span>
+        </button>
       </header>
+      {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
+      <nav className={'menu' + (menuOpen ? ' show' : '')}>
+        <div className="menu-title">💰 Comparador de Precios</div>
+        {TABS.map(([k, label]) => (
+          <button key={k} className={tab === k ? 'active' : ''} onClick={() => { setTab(k); setMenuOpen(false); }}>{label}</button>
+        ))}
+      </nav>
+      {siteModal && <SiteModal {...ctx} onClose={() => setSiteModal(false)} />}
       <main>
         {tab === 'home' && <Home {...ctx} />}
         {tab === 'products' && <Products {...ctx} />}
@@ -64,7 +75,46 @@ export default function App() {
 }
 
 /* ---------- Inicio: registro rápido ---------- */
-function Home({ sites, products, current, reload, notify, currentSiteId, setCurrentSiteId }) {
+function SiteModal({ sites, reload, currentSiteId, setCurrentSiteId, onClose }) {
+  const [newSite, setNewSite] = useState('');
+  const pick = (id) => { setCurrentSiteId(id); onClose(); };
+  const create = async (e) => {
+    e.preventDefault();
+    if (!newSite.trim()) return;
+    const existing = sites.find((s) => norm(s.name) === norm(newSite));
+    const s = existing || { id: uid(), name: newSite.trim() };
+    if (!existing) { await put('sites', s); await reload(); }
+    pick(s.id);
+  };
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>📍 ¿Dónde estás comprando?</h2>
+        <p className="muted small">Los precios que registres se guardarán en este sitio.</p>
+        <ul className="plain site-pick">
+          {sites.length === 0 && <li className="muted">Aún no hay sitios, crea el primero.</li>}
+          {sites.map((s) => (
+            <li key={s.id}>
+              <button className={'pick' + (s.id === currentSiteId ? ' sel' : '')} onClick={() => pick(s.id)}>
+                🏪 {s.name} {s.id === currentSiteId && '✓'}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <form className="row" onSubmit={create}>
+          <input placeholder="Crear sitio nuevo" value={newSite} onChange={(e) => setNewSite(e.target.value)} />
+          <button className="primary">Crear y usar</button>
+        </form>
+        <div className="row">
+          {currentSiteId && <button className="secondary" onClick={() => pick('')}>Quitar selección</button>}
+          <button className="secondary" onClick={onClose}>Cerrar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Home({ sites, products, current, reload, notify, currentSiteId, openSiteModal }) {
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [unit, setUnit] = useState('');
@@ -74,16 +124,6 @@ function Home({ sites, products, current, reload, notify, currentSiteId, setCurr
   const match = products.find((p) => norm(p.name) === norm(name));
   const site = sites.find((s) => s.id === currentSiteId);
   const prev = match && site ? current[match.id + '|' + site.id] : null;
-
-  const addSite = async () => {
-    if (!newSite.trim()) return;
-    const existing = sites.find((s) => norm(s.name) === norm(newSite));
-    const s = existing || { id: uid(), name: newSite.trim() };
-    if (!existing) await put('sites', s);
-    setCurrentSiteId(s.id);
-    setNewSite('');
-    await reload();
-  };
 
   const save = async (e) => {
     e.preventDefault();
@@ -109,18 +149,8 @@ function Home({ sites, products, current, reload, notify, currentSiteId, setCurr
   return (
     <>
       <section className="card site-card">
-        <h2>📍 ¿Dónde estás comprando?</h2>
-        <p className="muted">Los precios que registres se guardarán en este sitio hasta que lo cambies.</p>
-        <div className="row">
-          <select value={currentSiteId} onChange={(e) => setCurrentSiteId(e.target.value)}>
-            <option value="">— Selecciona un sitio —</option>
-            {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
-          <input placeholder="o crea un sitio nuevo" value={newSite} onChange={(e) => setNewSite(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && addSite()} />
-          <button className="secondary" onClick={addSite}>Agregar</button>
-        </div>
-        {site && <div className="badge">Sitio activo: {site.name}</div>}
+        {site ? <p>📍 Registrando precios en <strong>{site.name}</strong>. <button className="link" onClick={openSiteModal}>Cambiar</button></p>
+          : <p>📍 Elige dónde estás comprando para registrar precios. <button className="link" onClick={openSiteModal}>Elegir sitio</button></p>}
       </section>
 
       <section className="card">
